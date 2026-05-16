@@ -2,25 +2,69 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>焊口匹配工具</title>
+<title>焊口维度匹配工具</title>
 <style>
 body{font-family:Microsoft YaHei; padding:30px; background:#f7f7f7}
 .main{max-width:900px; margin:auto; background:#fff; padding:25px; border-radius:10px; box-shadow:0 2px 8px rgba(0,0,0,0.1)}
 h1{color:#2d7df2; text-align:center}
-.btn{background:#2d7df2; color:#fff; border:none; padding:10px 25px; border-radius:6px; font-size:15px; cursor:pointer}
+.btn{
+  background:#2d7df2; color:#fff; border:none;
+  padding:10px 25px; border-radius:6px; font-size:15px;
+  cursor:pointer; margin-right:10px
+}
 .btn:hover{background:#1d68d2}
+.btn:disabled{
+  background:#cccccc !important;
+  cursor:not-allowed !important;
+  color:#666 !important;
+}
+/* 缩小单个清除按钮 */
+.del-btn{
+  background:#ff6b6b; color:#fff; border:none;
+  padding:2px 6px; font-size:12px;
+  cursor:pointer; margin-left:8px;
+  border-radius:3px; height:22px; line-height:18px;
+}
+.del-btn:hover{background:#e63946}
 .result{margin-top:20px; padding:15px; background:#f1f5ff; border-radius:6px}
 .log{margin-top:10px; font-size:14px; color:#333}
+.mode-select{margin:20px 0; padding:15px; background:#f8f9fa; border-radius:6px}
+.mode-item{margin:10px 0; display:flex; align-items:center}
+.mode-item input{margin-right:8px}
+#downloadBtn{display:none; margin-top:15px}
+.file-info{
+  margin:12px 0; padding:10px 14px; background:#e8f4ff;
+  border-radius:6px; font-size:14px; line-height:1.8
+}
+.file-item{display:flex; justify-content:space-between; align-items:center; min-height:26px}
 </style>
 </head>
 <body>
 <div class="main">
-<h1>焊口匹配工具</h1>
+<h1>焊口维度匹配工具</h1>
 <p>匹配字段：输出物料编码 + 输入物料编码 + 工作包号</p>
 
+<div class="mode-select">
+  <h3>下载模式</h3>
+  <div class="mode-item">
+    <input type="radio" name="downloadMode" id="autoMode" value="auto" checked>
+    <label for="autoMode">🔄 自动下载（处理完自动下载）</label>
+  </div>
+  <div class="mode-item">
+    <input type="radio" name="downloadMode" id="manualMode" value="manual">
+    <label for="manualMode">📥 手动下载（处理完点按钮下载）</label>
+  </div>
+</div>
+
 <input type="file" id="fileInput" accept=".xlsx" multiple>
+<div class="file-info" id="fileInfo">未选择任何文件</div>
+
+<button class="btn" id="clearAll" style="background:#ff6b6b; display:none">清除全部文件</button>
 <br><br>
+
 <button class="btn" onclick="start()">开始匹配</button>
+<button class="btn" id="downloadBtn" onclick="downloadResult()" disabled>点击下载匹配结果</button>
+
 <div class="result" id="result"></div>
 <div class="log" id="log"></div>
 </div>
@@ -28,15 +72,63 @@ h1{color:#2d7df2; text-align:center}
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script>
 let files = [];
-document.getElementById('fileInput').addEventListener('change', (e) => {
+let resultWorkbook = null;
+let downloadBtn = document.getElementById('downloadBtn');
+let fileInfo = document.getElementById('fileInfo');
+let fileInput = document.getElementById('fileInput');
+let clearAllBtn = document.getElementById('clearAll');
+
+fileInput.addEventListener('change', (e) => {
   files = Array.from(e.target.files);
+  renderFileList();
+});
+
+function renderFileList() {
+  if (files.length === 0) {
+    fileInfo.innerHTML = "未选择任何文件";
+    clearAllBtn.style.display = "none";
+    return;
+  }
+
+  clearAllBtn.style.display = "inline-block";
+  let html = `已选择 ${files.length} 个文件：<br>`;
+  files.forEach((f, idx) => {
+    html += `
+      <div class="file-item">
+        <span>${idx+1}. ${f.name}</span>
+        <button class="del-btn" onclick="removeSingle(${idx})">清除</button>
+      </div>
+    `;
+  });
+  fileInfo.innerHTML = html;
+}
+
+function removeSingle(index) {
+  files.splice(index, 1);
+  renderFileList();
+}
+
+clearAllBtn.addEventListener('click', () => {
+  files = [];
+  fileInput.value = '';
+  renderFileList();
+});
+
+document.querySelectorAll('input[name="downloadMode"]').forEach(radio => {
+  radio.addEventListener('change', function() {
+    if (this.value === 'manual') {
+      downloadBtn.style.display = 'block';
+      downloadBtn.disabled = true;
+    } else {
+      downloadBtn.style.display = 'none';
+    }
+  });
 });
 
 function log(text) {
   document.getElementById('log').innerHTML += text + '<br>';
 }
 
-// 你指定要保留的字段（按顺序）
 const OUT_COLS = [
   "匹配结果","焊口号","输出物料编码","输入物料编码","工作包号","工作包名称",
   "项目单体","图案编码","图案名称","片号/步骤","建造图纸号",
@@ -45,16 +137,21 @@ const OUT_COLS = [
 ];
 
 async function start() {
-  if (files.length !== 2) { alert("请上传 2 个 Excel 文件！"); return; }
+  resultWorkbook = null;
+  downloadBtn.disabled = true;
   document.getElementById('result').innerText = "正在处理...";
   document.getElementById('log').innerHTML = "";
+
+  if (files.length !== 2) {
+    alert("请上传 2 个 Excel 文件！");
+    return;
+  }
 
   const wb1 = await readExcel(files[0]);
   const wb2 = await readExcel(files[1]);
   const data1 = XLSX.utils.sheet_to_json(wb1.Sheets[wb1.SheetNames[0]]);
   const data2 = XLSX.utils.sheet_to_json(wb2.Sheets[wb2.SheetNames[0]]);
 
-  // 自动识别焊口表 / BOM表
   let weldData, bomData;
   if (data1[0] && "焊口号" in data1[0]) {
     weldData = data1; bomData = data2;
@@ -65,10 +162,6 @@ async function start() {
     return;
   }
 
-  log("已识别：焊口表、BOM表");
-  log("匹配规则：输出物料编码 + 输入物料编码 + 工作包号");
-
-  // 建立BOM索引
   const bomSet = new Set();
   bomData.forEach(row => {
     const out = (row["输出物料编码"] || "").trim();
@@ -77,7 +170,6 @@ async function start() {
     bomSet.add(out + "|" + inp + "|" + work);
   });
 
-  // 匹配 + 只保留指定列
   const resultRows = [];
   let ok = 0, no = 0;
   weldData.forEach(row => {
@@ -95,24 +187,46 @@ async function start() {
     resultRows.push(newRow);
   });
 
-  // 导出
   const newSheet = XLSX.utils.json_to_sheet(resultRows);
   const newWB = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(newWB, newSheet, "匹配结果");
-  XLSX.writeFile(newWB, "焊口匹配结果_固定字段.xlsx");
+  resultWorkbook = newWB;
 
-  document.getElementById("result").innerHTML = `
+  const mode = document.querySelector('input[name="downloadMode"]:checked').value;
+  if (mode === "auto") {
+    XLSX.writeFile(newWB, "焊口匹配结果.xlsx");
+    document.getElementById("result").innerHTML = `
 ✅ 处理完成<br>
 总焊口：${resultRows.length}<br>
 匹配成功：${ok}<br>
 不匹配：${no}<br>
-  `;
+✅ 下载完成
+    `;
+  } else {
+    downloadBtn.disabled = false;
+    document.getElementById("result").innerHTML = `
+✅ 处理完成<br>
+总焊口：${resultRows.length}<br>
+匹配成功：${ok}<br>
+不匹配：${no}<br>
+📥 请点击下方按钮下载
+    `;
+  }
+}
+
+function downloadResult() {
+  if (!resultWorkbook) {
+    alert("请先执行匹配！");
+    return;
+  }
+  XLSX.writeFile(resultWorkbook, "焊口匹配结果.xlsx");
+  document.getElementById("result").innerHTML += `<br>✅ 下载完成`;
 }
 
 function readExcel(file) {
-  return new Promise(resolve => {
+  return new Promise(r => {
     const fr = new FileReader();
-    fr.onload = (e) => resolve(XLSX.read(new Uint8Array(e.target.result), { type: "array" }));
+    fr.onload = e => r(XLSX.read(new Uint8Array(e.target.result), { type: "array" }));
     fr.readAsArrayBuffer(file);
   });
 }
